@@ -1,0 +1,158 @@
+# Rolling update to Umbraco Cloud with Azure Pipelines.
+# Deploys to the deployment slot of Live, checks the slot, then swaps it live or rejects it.
+# Copy this file to your repository, and scripts/smoke-check.sh to scripts/smoke-check.sh.
+
+trigger:
+  branches:
+    include:
+      - main
+
+pr: none
+
+variables:
+  # Holds UMBRACO_CLOUD_PROJECT_ID, UMBRACO_CLOUD_API_KEY (secret) and UMBRACO_CLOUD_LIVE_URL.
+  # Add UMBRACO_CLOUD_BASIC_AUTH (secret) when Live uses basic authentication. See README.md.
+  - group: umbraco-cloud
+  - name: projectPath
+    value: src/MySite/MySite.csproj
+  - name: dotnetVersion
+    value: 10.0.x
+  - name: umbracoCliFeed
+    value: https://www.myget.org/F/umbracoprereleases/api/v3/index.json
+
+stages:
+  - stage: Build
+    jobs:
+      - job: Build
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - task: UseDotNet@2
+            displayName: Install .NET SDK
+            inputs:
+              packageType: sdk
+              version: $(dotnetVersion)
+
+          - script: dotnet publish "$(projectPath)" --configuration Release --output "$(Build.ArtifactStagingDirectory)/publish"
+            displayName: Publish website
+
+          # smoke-check.sh reads this to prove the slot and Live run this exact build.
+          - bash: |
+              mkdir -p "$(Build.ArtifactStagingDirectory)/publish/wwwroot"
+              echo "$(Build.SourceVersion)" > "$(Build.ArtifactStagingDirectory)/publish/wwwroot/build-info.txt"
+            displayName: Write build marker
+
+          - task: PublishPipelineArtifact@1
+            displayName: Store published website
+            inputs:
+              targetPath: $(Build.ArtifactStagingDirectory)/publish
+              artifact: site
+
+  - stage: DeployLive
+    displayName: Rolling update to Live
+    dependsOn: Build
+    jobs:
+      # Add an approval check to this Azure DevOps environment to approve the rolling update before it starts.
+      - deployment: DeployLive
+        pool:
+          vmImage: ubuntu-latest
+        environment: umbraco-cloud-live
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                # Deployment jobs don't check out the repository by default. The smoke check script lives there.
+                - checkout: self
+
+                - task: UseDotNet@2
+                  displayName: Install .NET SDK
+                  inputs:
+                    packageType: sdk
+                    version: $(dotnetVersion)
+
+                - bash: |
+                    set -euo pipefail
+                    dotnet tool install --global Umbraco.Cli --prerelease --add-source "$(umbracoCliFeed)"
+                    echo "##vso[task.prependpath]$HOME/.dotnet/tools"
+                    "$HOME/.dotnet/tools/umbraco" --version
+                  displayName: Install Umbraco CLI
+
+                - bash: |
+                    set -euo pipefail
+                    umbraco cloud artifacts create \
+                      --path "$(Pipeline.Workspace)/site" \
+                      --output json \
+                      --no-progress | tee artifact.json
+                    id="$(jq -r '.artifactId // empty' artifact.json)"
+                    if [[ -z "$id" ]]; then
+                      echo "##vso[task.logissue type=error]No artifactId in the artifacts create output."
+                      exit 1
+                    fi
+                    echo "##vso[task.setvariable variable=artifactId]$id"
+                  displayName: Upload artifact to Umbraco Cloud
+                  env:
+                    UMBRACO_CLOUD_API_KEY: $(UMBRACO_CLOUD_API_KEY)
+                    UMBRACO_CLOUD_PROJECT_ID: $(UMBRACO_CLOUD_PROJECT_ID)
+
+                - bash: |
+                    # Record the deployment ID even when the command fails or times out, so the
+                    # reject step can target it instead of leaving it waiting for a swap.
+                    set +e
+                    umbraco cloud deployments create \
+                      --artifact-id "$(artifactId)" \
+                      --environment-alias live \
+                      --slot-deployment \
+                      --max-swap-wait 30m \
+                      --output json \
+                      --no-progress > slot.json
+                    status=$?
+                    set -e
+                    cat slot.json
+                    id="$(jq -r '.deploymentId // empty' slot.json 2>/dev/null || true)"
+                    slot_url="$(jq -r '.slotUrl // empty' slot.json 2>/dev/null || true)"
+                    if [[ -n "$id" ]]; then echo "##vso[task.setvariable variable=deploymentId]$id"; fi
+                    if [[ -n "$slot_url" ]]; then echo "##vso[task.setvariable variable=slotUrl]$slot_url"; fi
+                    if (( status != 0 )); then exit "$status"; fi
+                    if [[ -z "$id" || -z "$slot_url" ]]; then
+                      echo "##vso[task.logissue type=error]No deploymentId or slotUrl in the deployments create output; not swapping."
+                      exit 1
+                    fi
+                  displayName: Deploy to the deployment slot
+                  env:
+                    UMBRACO_CLOUD_API_KEY: $(UMBRACO_CLOUD_API_KEY)
+                    UMBRACO_CLOUD_PROJECT_ID: $(UMBRACO_CLOUD_PROJECT_ID)
+
+                - bash: scripts/smoke-check.sh "$(slotUrl)" "$(Build.SourceVersion)"
+                  displayName: Smoke check the deployment slot
+                  env:
+                    # Remove this line when Live doesn't use basic authentication. The slot uses the same credentials.
+                    SMOKE_BASIC_AUTH: $(UMBRACO_CLOUD_BASIC_AUTH)
+
+                - bash: |
+                    set -euo pipefail
+                    umbraco cloud deployments swap \
+                      --deployment-id "$(deploymentId)" \
+                      --no-progress
+                    echo "##vso[task.setvariable variable=swapped]true"
+                  displayName: Swap the deployment slot into Live
+                  env:
+                    UMBRACO_CLOUD_API_KEY: $(UMBRACO_CLOUD_API_KEY)
+                    UMBRACO_CLOUD_PROJECT_ID: $(UMBRACO_CLOUD_PROJECT_ID)
+
+                # Live already runs the new version here. If this fails, roll forward with a fix.
+                - bash: scripts/smoke-check.sh "$(UMBRACO_CLOUD_LIVE_URL)" "$(Build.SourceVersion)"
+                  displayName: Smoke check Live
+                  env:
+                    # Remove this line when Live doesn't use basic authentication.
+                    SMOKE_BASIC_AUTH: $(UMBRACO_CLOUD_BASIC_AUTH)
+
+                # Runs when anything before the swap failed or the run was cancelled, so an
+                # unchecked deployment never waits for a swap. Doesn't run once swapped.
+                - bash: |
+                    umbraco cloud deployments reject --deployment-id "$(deploymentId)" --no-progress \
+                      || echo "##vso[task.logissue type=warning]Reject failed (maybe nothing was awaiting a swap); check the Live environment."
+                  displayName: Reject the deployment (Live unchanged)
+                  condition: and(or(failed(), canceled()), ne(variables['swapped'], 'true'), ne(variables['deploymentId'], ''))
+                  env:
+                    UMBRACO_CLOUD_API_KEY: $(UMBRACO_CLOUD_API_KEY)
+                    UMBRACO_CLOUD_PROJECT_ID: $(UMBRACO_CLOUD_PROJECT_ID)

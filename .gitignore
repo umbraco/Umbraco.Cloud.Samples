@@ -1,0 +1,16 @@
+# Local Umbraco Cloud configuration and secrets pulled by the Umbraco CLI
+.env
+.env.*
+
+# Build output
+bin/
+obj/
+publish/
+out/
+
+# Editors and OS
+.vs/
+.idea/
+.vscode/
+*.user
+.DS_Store

@@ -1,0 +1,103 @@
+# Simple Umbraco Cloud deployment with GitHub Actions.
+# Builds the website, uploads it to Umbraco Cloud as an artifact, and deploys it to one environment.
+# Copy this file to .github/workflows/ in your repository.
+
+name: Deploy to Umbraco Cloud
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One deployment at a time: a second run waits instead of deploying over the first.
+concurrency:
+  group: deploy-umbraco-cloud
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PROJECT_PATH: src/MySite/MySite.csproj
+  # The Umbraco Cloud environment to deploy to. `umbraco cloud environments list` shows the aliases.
+  ENVIRONMENT_ALIAS: live
+  DOTNET_VERSION: 10.0.x
+  UMBRACO_CLI_FEED: https://www.myget.org/F/umbracoprereleases/api/v3/index.json
+
+defaults:
+  run:
+    shell: bash # -eo pipefail, so a failing command in a pipe fails the step
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Publish website
+        run: dotnet publish "$PROJECT_PATH" --configuration Release --output publish
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: publish
+          include-hidden-files: true
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    # Add protection rules, such as required reviewers, to this GitHub environment.
+    # The env context is not available here, so keep the name in line with ENVIRONMENT_ALIAS.
+    environment: umbraco-cloud-live
+    env:
+      UMBRACO_CLOUD_API_KEY: ${{ secrets.UMBRACO_CLOUD_API_KEY }}
+      UMBRACO_CLOUD_PROJECT_ID: ${{ vars.UMBRACO_CLOUD_PROJECT_ID }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+          path: publish
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Install Umbraco CLI
+        run: |
+          dotnet tool install --global Umbraco.Cli --prerelease --add-source "$UMBRACO_CLI_FEED"
+          umbraco --version
+
+      - name: Upload artifact to Umbraco Cloud
+        id: artifact
+        run: |
+          umbraco cloud artifacts create \
+            --path publish \
+            --output json \
+            --no-progress | tee artifact.json
+          id="$(jq -r '.artifactId // empty' artifact.json)"
+          if [[ -z "$id" ]]; then
+            echo "::error::No artifactId in the artifacts create output."
+            exit 1
+          fi
+          echo "artifact_id=$id" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy to ${{ env.ENVIRONMENT_ALIAS }}
+        env:
+          ARTIFACT_ID: ${{ steps.artifact.outputs.artifact_id }}
+        run: |
+          umbraco cloud deployments create \
+            --artifact-id "$ARTIFACT_ID" \
+            --environment-alias "$ENVIRONMENT_ALIAS" \
+            --output json \
+            --no-progress | tee deployment.json
+          id="$(jq -r '.deploymentId // empty' deployment.json)"
+          if [[ -z "$id" ]]; then
+            echo "::error::No deploymentId in the deployments create output."
+            exit 1
+          fi
+          echo "Deployment $id: $(jq -r '.deploymentState // "unknown"' deployment.json)" >> "$GITHUB_STEP_SUMMARY"

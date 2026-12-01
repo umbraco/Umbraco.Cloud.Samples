@@ -1,0 +1,101 @@
+# Simple Umbraco Cloud deployment with Azure Pipelines.
+# Builds the website, uploads it to Umbraco Cloud as an artifact, and deploys it to one environment.
+
+trigger:
+  branches:
+    include:
+      - main
+
+pr: none
+
+variables:
+  # Holds UMBRACO_CLOUD_PROJECT_ID and UMBRACO_CLOUD_API_KEY (secret). See README.md.
+  - group: umbraco-cloud
+  - name: projectPath
+    value: src/MySite/MySite.csproj
+  # The Umbraco Cloud environment to deploy to. `umbraco cloud environments list` shows the aliases.
+  - name: environmentAlias
+    value: live
+  - name: dotnetVersion
+    value: 10.0.x
+  - name: umbracoCliFeed
+    value: https://www.myget.org/F/umbracoprereleases/api/v3/index.json
+
+stages:
+  - stage: Build
+    jobs:
+      - job: Build
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - task: UseDotNet@2
+            displayName: Install .NET SDK
+            inputs:
+              packageType: sdk
+              version: $(dotnetVersion)
+
+          - script: dotnet publish "$(projectPath)" --configuration Release --output "$(Build.ArtifactStagingDirectory)/publish"
+            displayName: Publish website
+
+          - task: PublishPipelineArtifact@1
+            displayName: Store published website
+            inputs:
+              targetPath: $(Build.ArtifactStagingDirectory)/publish
+              artifact: site
+
+  - stage: Deploy
+    dependsOn: Build
+    jobs:
+      # A deployment job targets an Azure DevOps environment, so you can add approvals and checks to it.
+      - deployment: Deploy
+        pool:
+          vmImage: ubuntu-latest
+        environment: umbraco-cloud-${{ variables.environmentAlias }}
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                # Deployment jobs download the pipeline artifact to $(Pipeline.Workspace)/site automatically.
+                - task: UseDotNet@2
+                  displayName: Install .NET SDK
+                  inputs:
+                    packageType: sdk
+                    version: $(dotnetVersion)
+
+                - bash: |
+                    set -euo pipefail
+                    dotnet tool install --global Umbraco.Cli --prerelease --add-source "$(umbracoCliFeed)"
+                    echo "##vso[task.prependpath]$HOME/.dotnet/tools"
+                    "$HOME/.dotnet/tools/umbraco" --version
+                  displayName: Install Umbraco CLI
+
+                - bash: |
+                    set -euo pipefail
+
+                    artifactId="$(umbraco cloud artifacts create \
+                      --path "$(Pipeline.Workspace)/site" \
+                      --output json \
+                      --no-progress | jq -r '.artifactId // empty')"
+                    if [[ -z "$artifactId" ]]; then
+                      echo "##vso[task.logissue type=error]No artifactId in the artifacts create output."
+                      exit 1
+                    fi
+                    echo "Uploaded artifact $artifactId"
+
+                    umbraco cloud deployments create \
+                      --artifact-id "$artifactId" \
+                      --environment-alias "$(environmentAlias)" \
+                      --output json \
+                      --no-progress | tee deployment.json
+
+                    deploymentId="$(jq -r '.deploymentId // empty' deployment.json)"
+                    if [[ -z "$deploymentId" ]]; then
+                      echo "##vso[task.logissue type=error]No deploymentId in the deployments create output."
+                      exit 1
+                    fi
+                    echo "Deployment $deploymentId: $(jq -r '.deploymentState // "unknown"' deployment.json)"
+                  displayName: Deploy to Umbraco Cloud
+                  env:
+                    # Secret variables are not exposed to scripts unless you map them explicitly.
+                    UMBRACO_CLOUD_API_KEY: $(UMBRACO_CLOUD_API_KEY)
+                    UMBRACO_CLOUD_PROJECT_ID: $(UMBRACO_CLOUD_PROJECT_ID)
