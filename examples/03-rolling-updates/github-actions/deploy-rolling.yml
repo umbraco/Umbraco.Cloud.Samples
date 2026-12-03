@@ -102,28 +102,36 @@ jobs:
         env:
           ARTIFACT_ID: ${{ steps.artifact.outputs.artifact_id }}
         run: |
-          # Record the deployment ID even when the command fails or times out, so the
-          # reject step can target it instead of leaving it waiting for a swap.
-          set +e
+          # Start the deployment without waiting, so the deployment ID is recorded before anything
+          # can time out or be cancelled. The reject step then always targets this deployment.
           umbraco cloud deployments create \
             --artifact-id "$ARTIFACT_ID" \
-            --environment-alias live \
-            --slot-deployment \
+            --environment live \
+            --slot \
             --max-swap-wait 30m \
+            --no-wait \
             --output json \
-            --no-progress > slot.json
-          status=$?
-          set -e
-          cat slot.json
-          id="$(jq -r '.deploymentId // empty' slot.json 2>/dev/null || true)"
-          slot_url="$(jq -r '.slotUrl // empty' slot.json 2>/dev/null || true)"
-          if [[ -n "$id" ]]; then echo "deployment_id=$id" >> "$GITHUB_OUTPUT"; fi
-          if [[ -n "$slot_url" ]]; then echo "slot_url=$slot_url" >> "$GITHUB_OUTPUT"; fi
-          if (( status != 0 )); then exit "$status"; fi
-          if [[ -z "$id" || -z "$slot_url" ]]; then
-            echo "::error::No deploymentId or slotUrl in the deployments create output; not swapping."
+            --no-progress | tee started.json
+          id="$(jq -r '.deploymentId // empty' started.json)"
+          if [[ -z "$id" ]]; then
+            echo "::error::No deploymentId in the deployments create output."
             exit 1
           fi
+          echo "deployment_id=$id" >> "$GITHUB_OUTPUT"
+
+          # Wait until the deployment awaits a swap on the slot (or fails, which exits with 3).
+          umbraco cloud deployments status \
+            --deployment-id "$id" \
+            --wait \
+            --output json \
+            --no-progress | tee slot.json
+          state="$(jq -r '.deploymentState // empty' slot.json)"
+          slot_url="$(jq -r '.slotUrl // empty' slot.json)"
+          if [[ "$state" != "AwaitingSwap" || -z "$slot_url" ]]; then
+            echo "::error::Deployment $id is $state, not awaiting a swap on the slot; not swapping."
+            exit 1
+          fi
+          echo "slot_url=$slot_url" >> "$GITHUB_OUTPUT"
 
       - name: Smoke check the deployment slot
         run: .github/scripts/smoke-check.sh "${{ steps.slot.outputs.slot_url }}" "${{ github.sha }}"
@@ -132,6 +140,7 @@ jobs:
         id: swap
         run: |
           umbraco cloud deployments swap \
+            --environment live \
             --deployment-id "${{ steps.slot.outputs.deployment_id }}" \
             --no-progress
 
@@ -146,5 +155,5 @@ jobs:
         env:
           DEPLOYMENT_ID: ${{ steps.slot.outputs.deployment_id }}
         run: |
-          umbraco cloud deployments reject --deployment-id "$DEPLOYMENT_ID" --no-progress \
+          umbraco cloud deployments reject --environment live --deployment-id "$DEPLOYMENT_ID" --no-progress \
             || echo "::warning::Reject failed (maybe nothing was awaiting a swap); check the Live environment."

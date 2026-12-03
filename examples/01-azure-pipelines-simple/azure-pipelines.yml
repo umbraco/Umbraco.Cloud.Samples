@@ -84,7 +84,7 @@ stages:
 
                     umbraco cloud deployments create \
                       --artifact-id "$artifactId" \
-                      --environment-alias "$(environmentAlias)" \
+                      --environment "$(environmentAlias)" \
                       --output json \
                       --no-progress | tee deployment.json
 
