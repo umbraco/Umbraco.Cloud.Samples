@@ -11,7 +11,7 @@ dotnet publish ──► workflow ──► umbraco cloud artifacts create ─�
 ```
 
 > [!IMPORTANT]
-> This example uses the upcoming Umbraco CLI commands. They are not released yet and can change.
+> The Umbraco CLI is a pre-release. Its options and output can still change before a stable release.
 
 ## Prerequisites
 
@@ -38,7 +38,7 @@ dotnet publish ──► workflow ──► umbraco cloud artifacts create ─�
 2. **deploy job.** Runs in the GitHub environment `umbraco-cloud-live`.
    - Installs the Umbraco CLI as a .NET tool.
    - Uploads the published website with `umbraco cloud artifacts create` and reads the `artifactId` from the JSON output.
-   - Deploys the artifact with `umbraco cloud deployments create --artifact-id <id> --environment-alias <alias>`, and writes the result to the job summary.
+   - Deploys the artifact with `umbraco cloud deployments create --artifact-id <id> --environment <alias>`, and writes the result to the job summary. The command waits until the deployment completes, and fails the step when the deployment fails (exit code `3`) or doesn't complete within the timeout (exit code `4`).
 
 The `concurrency` group makes sure only one deployment runs at a time. A second run waits instead of cancelling the first.
 
@@ -46,11 +46,5 @@ The `concurrency` group makes sure only one deployment runs at a time. A second 
 
 - **Approvals.** Add required reviewers to the `umbraco-cloud-live` environment. The deploy job then waits for approval.
 - **More environments.** Add a job per environment, for example `deploy-stage`, then `deploy-live` with `needs: deploy-stage`. Upload the artifact once in the first job, expose the `artifactId` as a job output, and deploy the same artifact in the later jobs.
+- **Deployment timeout.** `deployments create` waits up to 15 minutes for the deployment to complete. Add `--timeout 30m` for a site that takes longer to start.
 - **Pin the CLI version.** The workflow installs the latest prerelease. Add `--version <x.y.z>` to `dotnet tool install` when a stable version is on NuGet.
-
-## Open points
-
-These depend on the final Umbraco CLI design:
-
-- Whether `deployments create` waits until the deployment completes, and how it reports the final state.
-- The JSON field names `artifactId`, `deploymentId` and `deploymentState`.
