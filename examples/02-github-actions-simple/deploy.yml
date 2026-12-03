@@ -92,7 +92,7 @@ jobs:
         run: |
           umbraco cloud deployments create \
             --artifact-id "$ARTIFACT_ID" \
-            --environment-alias "$ENVIRONMENT_ALIAS" \
+            --environment "$ENVIRONMENT_ALIAS" \
             --output json \
             --no-progress | tee deployment.json
           id="$(jq -r '.deploymentId // empty' deployment.json)"

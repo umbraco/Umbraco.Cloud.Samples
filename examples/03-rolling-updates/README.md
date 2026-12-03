@@ -13,7 +13,7 @@ This example has the same flow for two CI systems:
 | [`scripts/smoke-check.sh`](scripts/smoke-check.sh) | Both | `.github/scripts/smoke-check.sh` (GitHub) or `scripts/smoke-check.sh` (Azure) |
 
 ```
-build ──► artifacts create ──► deployments create --slot-deployment ──► smoke check slot
+build ──► artifacts create ──► deployments create --slot ──► smoke check slot
                                                                             │
                                                           passes ───────────┼─────────── fails / cancelled
                                                             │                            │
@@ -23,7 +23,7 @@ build ──► artifacts create ──► deployments create --slot-deployment 
 ```
 
 > [!IMPORTANT]
-> This example uses the upcoming Umbraco CLI commands. They are not released yet and can change. See [Open points](#open-points).
+> The Umbraco CLI is a pre-release. Its options and output can still change before a stable release. See [Open points](#open-points).
 
 ## Prerequisites
 
@@ -59,12 +59,17 @@ build ──► artifacts create ──► deployments create --slot-deployment 
 
 1. **Build.** Publishes the website and writes the commit SHA to `wwwroot/build-info.txt`. The smoke check uses this build marker to prove that a URL runs this exact build.
 2. **Upload.** `umbraco cloud artifacts create --path publish` uploads the published website and returns the `artifactId`.
-3. **Deploy to the slot.** `umbraco cloud deployments create --artifact-id <id> --environment-alias live --slot-deployment` starts the new version on the deployment slot. The output has the `deploymentId` and the `slotUrl`. `--max-swap-wait 30m` makes Umbraco Cloud reject the deployment if nothing swaps it within 30 minutes. The default is two hours.
+3. **Deploy to the slot.** `umbraco cloud deployments create --artifact-id <id> --environment live --slot --no-wait` starts the new version on the deployment slot and returns the `deploymentId` straight away, so the pipeline has it before anything can time out. `umbraco cloud deployments status --deployment-id <id> --wait` then waits until the deployment is `AwaitingSwap`, and returns the `slotUrl`. `--max-swap-wait 30m` makes Umbraco Cloud reject the deployment if nothing swaps it within 30 minutes (whole minutes from `1m` to `24h`; the default is `2h`).
 4. **Check the slot.** `smoke-check.sh` retries until the slot returns `200` and serves the expected build marker. Replace or extend it with your own checks, such as end-to-end tests.
-5. **Swap.** `umbraco cloud deployments swap --deployment-id <id>` moves traffic to the new version once the Cloud health check passes. The pipeline then checks Live.
-6. **Reject on failure.** If any step before the swap fails, or the run is cancelled, the pipeline runs `umbraco cloud deployments reject --deployment-id <id>`. Live keeps running the current version. The pipeline records the deployment ID even when `deployments create` fails, so it can always reject the right deployment.
+5. **Swap.** `umbraco cloud deployments swap --environment live --deployment-id <id>` moves traffic to the new version once the Cloud health check passes. The pipeline then checks Live.
+6. **Reject on failure.** If any step before the swap fails, or the run is cancelled, the pipeline runs `umbraco cloud deployments reject --environment live --deployment-id <id>`. Live keeps running the current version. The pipeline records the deployment ID as soon as the deployment starts, so it can always reject the right deployment.
 
 The pipelines pass the deployment ID to `swap` and `reject`, so only the deployment the pipeline checked can go live.
+
+| Command | Exit code 0 | Otherwise |
+|---------|-------------|-----------|
+| `swap` | The new version is live (`Completed`) | `3` when it wasn't swapped and Live still runs the previous version; `1` when the swap failed and the new version is, or may be, live |
+| `reject` | Live still runs the previous version | `1` when a swap was carried out before the reject, or the new version is, or may be, live |
 
 ## Things to know
 
@@ -82,10 +87,6 @@ The pipelines pass the deployment ID to `swap` and `reject`, so only the deploym
 
 ## Open points
 
-These depend on the final Umbraco CLI and Rolling Updates design:
+These depend on the final Rolling Updates design:
 
-- Whether `deployments swap` and `deployments reject` also need `--environment-alias`.
-- Whether `deployments create --slot-deployment` waits until the deployment is ready on the slot (`AwaitingSwap`).
-- The JSON field names `artifactId`, `deploymentId` and `slotUrl`, and the `--max-swap-wait` option and its default.
-- Exit codes. In the current CLI, `swap` returns `0` when the new version is live, `3` when it was not swapped and the previous deployment still runs, and `1` when the swap failed and the new version is, or may be, live.
-- Whether Rolling Updates are available on environments other than Live.
+- Whether Rolling Updates are available on environments other than Live. `umbraco cloud environments list` shows which environments have a deployment slot.

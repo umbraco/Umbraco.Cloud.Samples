@@ -11,7 +11,7 @@ dotnet publish ──► pipeline ──► umbraco cloud artifacts create ─�
 ```
 
 > [!IMPORTANT]
-> This example uses the upcoming Umbraco CLI commands. They are not released yet and can change.
+> The Umbraco CLI is a pre-release. Its options and output can still change before a stable release.
 
 ## Prerequisites
 
@@ -38,7 +38,7 @@ dotnet publish ──► pipeline ──► umbraco cloud artifacts create ─�
 2. **Deploy stage.** Runs as a deployment job against the Azure DevOps environment `umbraco-cloud-<alias>`. Azure DevOps creates the environment on the first run.
    - Installs the Umbraco CLI as a .NET tool.
    - Uploads the published website with `umbraco cloud artifacts create` and reads the `artifactId` from the JSON output.
-   - Deploys the artifact with `umbraco cloud deployments create --artifact-id <id> --environment-alias <alias>`.
+   - Deploys the artifact with `umbraco cloud deployments create --artifact-id <id> --environment <alias>`. The command waits until the deployment completes, and fails the step when the deployment fails (exit code `3`) or doesn't complete within the timeout (exit code `4`).
 
 The API key is a secret variable. Azure Pipelines does not pass secret variables to scripts automatically, so the deploy step maps both variables in its `env:` block.
 
@@ -46,11 +46,5 @@ The API key is a secret variable. Azure Pipelines does not pass secret variables
 
 - **Approvals.** In **Pipelines** > **Environments**, open `umbraco-cloud-<alias>` and add an approval check. The Deploy stage then waits for approval.
 - **More environments.** Copy the Deploy stage for each environment, for example `stage`, then `live`. Upload the artifact once in the first stage, and pass the `artifactId` to the later stages as an output variable, so every environment gets the same build.
+- **Deployment timeout.** `deployments create` waits up to 15 minutes for the deployment to complete. Add `--timeout 30m` for a site that takes longer to start.
 - **Pin the CLI version.** The pipeline installs the latest prerelease. Add `--version <x.y.z>` to `dotnet tool install` when a stable version is on NuGet.
-
-## Open points
-
-These depend on the final Umbraco CLI design:
-
-- Whether `deployments create` waits until the deployment completes, and how it reports the final state.
-- The JSON field names `artifactId`, `deploymentId` and `deploymentState`.

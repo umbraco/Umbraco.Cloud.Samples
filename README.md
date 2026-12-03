@@ -5,7 +5,7 @@ Reference CI/CD pipelines for deploying to [Umbraco Cloud](https://umbraco.com/p
 With Artifact Deployments, your own pipeline builds and publishes the website, uploads the output to Umbraco Cloud as an artifact, and deploys that artifact to an environment. The examples in this repository show how to do that in common CI systems, and are used as reference material for the Umbraco Cloud documentation.
 
 > [!IMPORTANT]
-> The examples use the **upcoming** Umbraco CLI command design (`umbraco cloud artifacts create`, `umbraco cloud deployments create`, …). These commands are not released yet, and their names, options and output can change before release. Each example lists the open points it depends on.
+> The examples use the `umbraco cloud` commands of the Umbraco CLI (`umbraco cloud artifacts create`, `umbraco cloud deployments create`, …). The CLI is a pre-release, published to the Umbraco pre-releases feed on MyGet, and its options and output can still change before a stable release.
 
 ## Examples
 
@@ -34,7 +34,9 @@ All examples follow the same conventions, so you can compare them side by side.
 - **Self-contained.** Each example folder has everything it needs. Copy one folder into your own repository; examples do not share files.
 - **Secrets only as environment variables.** The CLI reads `UMBRACO_CLOUD_API_KEY` and `UMBRACO_CLOUD_PROJECT_ID` from the environment. Store the API key in your CI system's secret store, and never commit it.
 - **Upload once, deploy by ID.** The pipeline uploads the published output once with `umbraco cloud artifacts create`, and deploys that artifact by its ID. Every environment gets exactly the same build.
+- **Explicit environment.** Every `deployments` command that acts on an environment gets its alias with `--environment` (`-e`).
 - **Machine-readable output.** Commands run with `--output json --no-progress`, and the pipeline reads values such as `artifactId` and `deploymentId` with `jq`.
+- **Exit codes.** The CLI waits for each deployment and fails the step when it doesn't succeed: `3` when the deployment failed, `4` when it timed out waiting (the deployment continues on Umbraco Cloud), `5` when Umbraco Cloud rejected the credentials.
 - **Fail fast.** Scripts run in bash with `pipefail`, so a failing CLI call fails the step.
 - **Placeholder project.** Pipelines build `src/MySite/MySite.csproj`. Change the project path variable to match your repository.
 
