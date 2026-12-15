@@ -4,8 +4,7 @@ Reference CI/CD pipelines for deploying to [Umbraco Cloud](https://umbraco.com/p
 
 With Artifact Deployments, your own pipeline builds and publishes the website, uploads the output to Umbraco Cloud as an artifact, and deploys that artifact to an environment. The examples in this repository show how to do that in common CI systems, and are used as reference material for the Umbraco Cloud documentation.
 
-> [!IMPORTANT]
-> The examples use the `umbraco cloud` commands of the Umbraco CLI (`umbraco cloud artifacts create`, `umbraco cloud deployments create`, …). The CLI is a pre-release, published to the Umbraco pre-releases feed on MyGet, and its options and output can still change before a stable release.
+The examples use the `umbraco cloud` commands of the Umbraco CLI (`umbraco cloud artifacts create`, `umbraco cloud deployments create`, …).
 
 ## Examples
 
@@ -25,8 +24,7 @@ With Artifact Deployments, your own pipeline builds and publishes the website, u
 - The Umbraco CLI, which every pipeline installs as a .NET tool:
 
   ```bash
-  dotnet tool install --global Umbraco.Cli --prerelease \
-    --add-source https://www.myget.org/F/umbracoprereleases/api/v3/index.json
+  dotnet tool install --global Umbraco.Cli
   ```
 
 ## Conventions

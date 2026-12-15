@@ -21,9 +21,6 @@ parameters:
   - name: dotnetVersion
     type: string
     default: 10.0.x
-  - name: umbracoCliFeed
-    type: string
-    default: https://www.myget.org/F/umbracoprereleases/api/v3/index.json
 
 jobs:
   - job: Build_${{ replace(parameters.child, '-', '_') }}
@@ -90,7 +87,7 @@ jobs:
 
             - bash: |
                 set -euo pipefail
-                dotnet tool install --global Umbraco.Cli --prerelease --add-source "${{ parameters.umbracoCliFeed }}"
+                dotnet tool install --global Umbraco.Cli
                 echo "##vso[task.prependpath]$HOME/.dotnet/tools"
                 "$HOME/.dotnet/tools/umbraco" --version
               displayName: Install Umbraco CLI

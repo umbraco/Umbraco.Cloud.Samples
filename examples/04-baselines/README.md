@@ -37,9 +37,6 @@ The example assumes that:
 - **Deployments are standard deployments.** The environment restarts while the new version starts. For deployments without downtime, see [03: Rolling updates](../03-rolling-updates).
 - **You open the pull requests from `baseline` into the child branches** yourself, or with your own automation. The pipelines start once the pull request is merged.
 
-> [!IMPORTANT]
-> The Umbraco CLI is a pre-release. Its options and output can still change before a stable release.
-
 ## Choose a scenario
 
 | | 1. One pipeline for all children | 2. A pipeline per child |
@@ -152,4 +149,4 @@ A merge into a child branch starts a run that deploys that child only.
 - **Rolling updates.** Replace the deploy job in the shared file with the steps from [03: Rolling updates](../03-rolling-updates).
 - **Per-child settings.** To give a child a different project path or .NET version, add it to that child's entry in the `CHILDREN` list or `children` parameter, and pass it to the shared file.
 - **Deployment timeout.** `deployments create` waits up to 15 minutes for the deployment to complete. Add `--timeout 30m` for a site that takes longer to start.
-- **Pin the CLI version.** The pipelines install the latest prerelease. Add `--version <x.y.z>` to `dotnet tool install` when a stable version is on NuGet.
+- **Pin the CLI version.** The pipelines install the latest version. Add `--version <x.y.z>` to `dotnet tool install` to pin the version you have tested.

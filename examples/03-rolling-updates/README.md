@@ -22,9 +22,6 @@ build ──► artifacts create ──► deployments create --slot ──► s
                                                     smoke check Live
 ```
 
-> [!IMPORTANT]
-> The Umbraco CLI is a pre-release. Its options and output can still change before a stable release. See [Open points](#open-points).
-
 ## Prerequisites
 
 - An Umbraco Cloud project that uses Artifact Deployments.

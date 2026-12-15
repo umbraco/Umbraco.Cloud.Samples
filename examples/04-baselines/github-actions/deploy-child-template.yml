@@ -29,9 +29,6 @@ on:
 permissions:
   contents: read
 
-env:
-  UMBRACO_CLI_FEED: https://www.myget.org/F/umbracoprereleases/api/v3/index.json
-
 defaults:
   run:
     shell: bash # -eo pipefail, so a failing command in a pipe fails the step
@@ -90,7 +87,7 @@ jobs:
 
       - name: Install Umbraco CLI
         run: |
-          dotnet tool install --global Umbraco.Cli --prerelease --add-source "$UMBRACO_CLI_FEED"
+          dotnet tool install --global Umbraco.Cli
           umbraco --version
 
       - name: Upload artifact to Umbraco Cloud
