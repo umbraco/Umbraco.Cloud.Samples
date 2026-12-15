@@ -1,0 +1,44 @@
+# Scenario 2: a pipeline per child.
+# A push to a child branch deploys that child only. A push to the baseline branch deploys the baseline project.
+# Copy this file and deploy-child-template.yml to .github/workflows/ on the baseline branch.
+# The baseline merges bring both files to every child branch.
+
+name: Deploy child
+
+on:
+  push:
+    branches:
+      - baseline
+      - child/*
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      child: ${{ steps.resolve.outputs.child }}
+    steps:
+      - name: Find the child from the branch name
+        id: resolve
+        run: |
+          # child/customer-a deploys the child `customer-a`; baseline deploys the child `baseline`.
+          child="${GITHUB_REF_NAME#child/}"
+          if [[ ! "$child" =~ ^[a-z0-9-]+$ ]]; then
+            echo "::error::Branch '$GITHUB_REF_NAME' is not 'baseline' or 'child/<name>'."
+            exit 1
+          fi
+          echo "child=$child" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: Deploy ${{ needs.resolve.outputs.child }}
+    needs: resolve
+    uses: ./.github/workflows/deploy-child-template.yml
+    with:
+      child: ${{ needs.resolve.outputs.child }}

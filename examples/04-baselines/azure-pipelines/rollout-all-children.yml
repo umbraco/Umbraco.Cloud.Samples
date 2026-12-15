@@ -1,0 +1,60 @@
+# Scenario 1: one pipeline that rolls out all children.
+# Deploys the pilot child first. When the pilot succeeds, deploys the other children, each from its own branch.
+# Keep this file and templates/deploy-child.yml on the baseline branch, and run the pipeline manually.
+
+trigger: none
+pr: none
+
+parameters:
+  # Child to deploy, or `all` to roll out every child, pilot first.
+  - name: child
+    displayName: Child to deploy (or all)
+    type: string
+    default: all
+  # The child that deploys first. The other children wait until it succeeds.
+  - name: pilot
+    displayName: Pilot child
+    type: string
+    default: customer-a
+  # The children to roll out. Each child needs a branch, a variable group and an
+  # Azure DevOps environment named `umbraco-cloud-<name>`. See README.md.
+  - name: children
+    displayName: Children
+    type: object
+    default:
+      - name: customer-a
+        branch: child/customer-a
+      - name: customer-b
+        branch: child/customer-b
+      - name: customer-c
+        branch: child/customer-c
+
+stages:
+  - ${{ if or(eq(parameters.child, 'all'), eq(parameters.child, parameters.pilot)) }}:
+      - stage: Pilot
+        displayName: Pilot (${{ parameters.pilot }})
+        dependsOn: []
+        jobs:
+          - ${{ each child in parameters.children }}:
+              - ${{ if eq(child.name, parameters.pilot) }}:
+                  - template: templates/deploy-child.yml
+                    parameters:
+                      child: ${{ child.name }}
+                      branch: ${{ child.branch }}
+
+  - ${{ if ne(parameters.child, parameters.pilot) }}:
+      - stage: Rollout
+        displayName: Roll out
+        # When rolling out all children, wait for the pilot. When deploying one child, start straight away.
+        ${{ if eq(parameters.child, 'all') }}:
+          dependsOn: Pilot
+        ${{ else }}:
+          dependsOn: []
+        # The jobs of each child are independent: a failing child doesn't stop the others.
+        jobs:
+          - ${{ each child in parameters.children }}:
+              - ${{ if and(ne(child.name, parameters.pilot), or(eq(parameters.child, 'all'), eq(parameters.child, child.name))) }}:
+                  - template: templates/deploy-child.yml
+                    parameters:
+                      child: ${{ child.name }}
+                      branch: ${{ child.branch }}

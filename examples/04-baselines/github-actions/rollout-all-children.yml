@@ -1,0 +1,89 @@
+# Scenario 1: one workflow that rolls out all children.
+# Deploys the pilot child first. When the pilot succeeds, deploys the other children, each from its own branch.
+# Copy this file and deploy-child-template.yml to .github/workflows/ on the baseline branch.
+
+name: Roll out all children
+
+on:
+  workflow_dispatch:
+    inputs:
+      child:
+        description: Child to deploy, or `all` to roll out every child, pilot first.
+        type: string
+        default: all
+
+permissions:
+  contents: read
+
+env:
+  # The children to roll out. The first child is the pilot.
+  # Each child needs a branch and a GitHub environment named `umbraco-cloud-<name>`. See README.md.
+  CHILDREN: >-
+    [
+      {"name": "customer-a", "branch": "child/customer-a"},
+      {"name": "customer-b", "branch": "child/customer-b"},
+      {"name": "customer-c", "branch": "child/customer-c"}
+    ]
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      pilot: ${{ steps.plan.outputs.pilot }}
+      rest: ${{ steps.plan.outputs.rest }}
+    steps:
+      - name: Choose the children to deploy
+        id: plan
+        env:
+          CHILD: ${{ inputs.child }}
+        run: |
+          if [[ "$CHILD" == "all" ]]; then
+            pilot="$(jq -c '.[0:1]' <<< "$CHILDREN")"
+            rest="$(jq -c '.[1:]' <<< "$CHILDREN")"
+          else
+            pilot="$(jq -c --arg name "$CHILD" 'map(select(.name == $name))' <<< "$CHILDREN")"
+            rest='[]'
+            if [[ "$pilot" == "[]" ]]; then
+              echo "::error::'$CHILD' is not in the CHILDREN list."
+              exit 1
+            fi
+          fi
+          echo "pilot=$pilot" >> "$GITHUB_OUTPUT"
+          echo "rest=$rest" >> "$GITHUB_OUTPUT"
+          {
+            echo "Pilot: $(jq -r 'map(.name) | join(", ")' <<< "$pilot")"
+            echo
+            echo "Then: $(jq -r 'map(.name) | join(", ") | if . == "" then "none" else . end' <<< "$rest")"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  pilot:
+    name: Pilot ${{ matrix.child.name }}
+    needs: plan
+    strategy:
+      matrix:
+        child: ${{ fromJSON(needs.plan.outputs.pilot) }}
+    uses: ./.github/workflows/deploy-child-template.yml
+    with:
+      child: ${{ matrix.child.name }}
+      ref: ${{ matrix.child.branch }}
+
+  rollout:
+    name: Roll out ${{ matrix.child.name }}
+    needs: [plan, pilot]
+    # Runs only when the pilot succeeded and there are more children to deploy.
+    if: needs.plan.outputs.rest != '[]'
+    strategy:
+      # A failing child doesn't cancel the deployments of the other children.
+      fail-fast: false
+      # How many children deploy at the same time.
+      max-parallel: 4
+      matrix:
+        child: ${{ fromJSON(needs.plan.outputs.rest) }}
+    uses: ./.github/workflows/deploy-child-template.yml
+    with:
+      child: ${{ matrix.child.name }}
+      ref: ${{ matrix.child.branch }}

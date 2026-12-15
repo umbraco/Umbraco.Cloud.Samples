@@ -14,6 +14,7 @@ With Artifact Deployments, your own pipeline builds and publishes the website, u
 | 01 | [Simple deployment](examples/01-azure-pipelines-simple) | Azure Pipelines | Build, upload an artifact, deploy it to one environment |
 | 02 | [Simple deployment](examples/02-github-actions-simple) | GitHub Actions | Build, upload an artifact, deploy it to one environment |
 | 03 | [Rolling updates](examples/03-rolling-updates) | GitHub Actions and Azure Pipelines | Deploy to the deployment slot, check it, then swap or reject |
+| 04 | [Baseline projects](examples/04-baselines) | GitHub Actions and Azure Pipelines | Deploy a baseline and its child projects from one repository: all children in one pipeline, or a pipeline per child |
 
 ## Prerequisites
 
@@ -52,6 +53,9 @@ examples/
     github-actions/
     azure-pipelines/
     scripts/
+  04-baselines/                    Baseline and child projects, one branch per child
+    github-actions/
+    azure-pipelines/
 ```
 
 ## Adding an example

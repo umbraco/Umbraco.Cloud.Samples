@@ -1,0 +1,124 @@
+# Reusable workflow: builds one branch and deploys it to one Umbraco Cloud project.
+# Both scenarios call it: rollout-all-children.yml (once per child) and deploy-child.yml (for the pushed branch).
+# Copy this file to .github/workflows/ on the baseline branch. It reaches every child branch through the baseline merges.
+
+name: Deploy child project
+
+on:
+  workflow_call:
+    inputs:
+      child:
+        description: Name of the child, for example `customer-a`. Selects the GitHub environment `umbraco-cloud-<child>`.
+        type: string
+        required: true
+      ref:
+        description: Branch to build. Leave empty to build the commit that triggered the workflow.
+        type: string
+        default: ""
+      project-path:
+        type: string
+        default: src/MySite/MySite.csproj
+      # The Umbraco Cloud environment to deploy to. Each child in this example has one environment: Live.
+      environment-alias:
+        type: string
+        default: live
+      dotnet-version:
+        type: string
+        default: 10.0.x
+
+permissions:
+  contents: read
+
+env:
+  UMBRACO_CLI_FEED: https://www.myget.org/F/umbracoprereleases/api/v3/index.json
+
+defaults:
+  run:
+    shell: bash # -eo pipefail, so a failing command in a pipe fails the step
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+
+      - name: Publish website
+        env:
+          PROJECT_PATH: ${{ inputs.project-path }}
+        run: dotnet publish "$PROJECT_PATH" --configuration Release --output publish
+
+      # The rollout builds several children in one run, so every child gets its own workflow artifact.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site-${{ inputs.child }}
+          path: publish
+          include-hidden-files: true
+          if-no-files-found: error
+
+  deploy:
+    name: Deploy
+    needs: build
+    runs-on: ubuntu-latest
+    # Every child has its own GitHub environment that holds its project ID and API key.
+    # The job only sees the secrets of this one environment.
+    environment: umbraco-cloud-${{ inputs.child }}
+    # One deployment per child at a time: a second run for the same child waits instead of deploying over the first.
+    concurrency:
+      group: deploy-umbraco-cloud-${{ inputs.child }}
+      cancel-in-progress: false
+    env:
+      UMBRACO_CLOUD_API_KEY: ${{ secrets.UMBRACO_CLOUD_API_KEY }}
+      UMBRACO_CLOUD_PROJECT_ID: ${{ vars.UMBRACO_CLOUD_PROJECT_ID }}
+      CHILD: ${{ inputs.child }}
+      ENVIRONMENT_ALIAS: ${{ inputs.environment-alias }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: site-${{ inputs.child }}
+          path: publish
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+
+      - name: Install Umbraco CLI
+        run: |
+          dotnet tool install --global Umbraco.Cli --prerelease --add-source "$UMBRACO_CLI_FEED"
+          umbraco --version
+
+      - name: Upload artifact to Umbraco Cloud
+        id: artifact
+        run: |
+          umbraco cloud artifacts create \
+            --path publish \
+            --output json \
+            --no-progress | tee artifact.json
+          id="$(jq -r '.artifactId // empty' artifact.json)"
+          if [[ -z "$id" ]]; then
+            echo "::error::No artifactId in the artifacts create output for $CHILD."
+            exit 1
+          fi
+          echo "artifact_id=$id" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy to ${{ inputs.environment-alias }}
+        env:
+          ARTIFACT_ID: ${{ steps.artifact.outputs.artifact_id }}
+        run: |
+          umbraco cloud deployments create \
+            --artifact-id "$ARTIFACT_ID" \
+            --environment "$ENVIRONMENT_ALIAS" \
+            --output json \
+            --no-progress | tee deployment.json
+          id="$(jq -r '.deploymentId // empty' deployment.json)"
+          if [[ -z "$id" ]]; then
+            echo "::error::No deploymentId in the deployments create output for $CHILD."
+            exit 1
+          fi
+          echo "$CHILD: deployment $id to $ENVIRONMENT_ALIAS: $(jq -r '.deploymentState // "unknown"' deployment.json)" >> "$GITHUB_STEP_SUMMARY"
