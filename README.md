@@ -4,8 +4,7 @@ Reference CI/CD pipelines for deploying to [Umbraco Cloud](https://umbraco.com/p
 
 With Artifact Deployments, your own pipeline builds and publishes the website, uploads the output to Umbraco Cloud as an artifact, and deploys that artifact to an environment. The examples in this repository show how to do that in common CI systems, and are used as reference material for the Umbraco Cloud documentation.
 
-> [!IMPORTANT]
-> The examples use the `umbraco cloud` commands of the Umbraco CLI (`umbraco cloud artifacts create`, `umbraco cloud deployments create`, …). The CLI is a pre-release, published to the Umbraco pre-releases feed on MyGet, and its options and output can still change before a stable release.
+The examples use the `umbraco cloud` commands of the Umbraco CLI (`umbraco cloud artifacts create`, `umbraco cloud deployments create`, …).
 
 ## Examples
 
@@ -15,6 +14,7 @@ With Artifact Deployments, your own pipeline builds and publishes the website, u
 | 02 | [Simple deployment](examples/02-github-actions-simple) | GitHub Actions | Build, upload an artifact, deploy it to one environment |
 | 03 | [Rolling updates](examples/03-rolling-updates) | GitHub Actions and Azure Pipelines | Deploy to the deployment slot, check it, then swap or reject |
 | 04 | [Baseline projects](examples/04-baselines) | GitHub Actions and Azure Pipelines | Deploy a baseline and its child projects from one repository: all children in one pipeline, or a pipeline per child |
+| 05 | [Scheduled Umbraco upgrades](examples/05-auto-upgrade) | GitHub Actions and Azure Pipelines | Dependabot finds minor and patch updates of Umbraco packages, then opens a pull request or deploys them to Live |
 
 ## Prerequisites
 
@@ -24,8 +24,7 @@ With Artifact Deployments, your own pipeline builds and publishes the website, u
 - The Umbraco CLI, which every pipeline installs as a .NET tool:
 
   ```bash
-  dotnet tool install --global Umbraco.Cli --prerelease \
-    --add-source https://www.myget.org/F/umbracoprereleases/api/v3/index.json
+  dotnet tool install --global Umbraco.Cli
   ```
 
 ## Conventions
@@ -56,6 +55,11 @@ examples/
   04-baselines/                    Baseline and child projects, one branch per child
     github-actions/
     azure-pipelines/
+  05-auto-upgrade/                 Scheduled Umbraco upgrades: pull request or deploy in place
+    github-actions/
+    azure-pipelines/
+    dependabot/
+    scripts/
 ```
 
 ## Adding an example

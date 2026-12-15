@@ -10,9 +10,6 @@ dotnet publish ──► workflow ──► umbraco cloud artifacts create ─�
                    artifact
 ```
 
-> [!IMPORTANT]
-> The Umbraco CLI is a pre-release. Its options and output can still change before a stable release.
-
 ## Prerequisites
 
 - An Umbraco Cloud project that uses Artifact Deployments.
@@ -47,4 +44,4 @@ The `concurrency` group makes sure only one deployment runs at a time. A second 
 - **Approvals.** Add required reviewers to the `umbraco-cloud-live` environment. The deploy job then waits for approval.
 - **More environments.** Add a job per environment, for example `deploy-stage`, then `deploy-live` with `needs: deploy-stage`. Upload the artifact once in the first job, expose the `artifactId` as a job output, and deploy the same artifact in the later jobs.
 - **Deployment timeout.** `deployments create` waits up to 15 minutes for the deployment to complete. Add `--timeout 30m` for a site that takes longer to start.
-- **Pin the CLI version.** The workflow installs the latest prerelease. Add `--version <x.y.z>` to `dotnet tool install` when a stable version is on NuGet.
+- **Pin the CLI version.** The workflow installs the latest version. Add `--version <x.y.z>` to `dotnet tool install` to pin the version you have tested.

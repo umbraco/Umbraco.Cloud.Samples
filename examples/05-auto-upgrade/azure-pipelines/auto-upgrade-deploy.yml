@@ -1,0 +1,196 @@
+# Scheduled Umbraco upgrade with Azure Pipelines: updates in place and deploys to Live.
+# Runs Dependabot for minor and patch updates of Umbraco packages, builds the website with the
+# updates, deploys it to Live with a standard deployment (no Rolling Updates), and then commits
+# the updates to the branch. Nobody reviews the change, so read README.md first.
+
+trigger: none
+pr: none
+
+schedules:
+  # Mondays at 02:00 UTC (03:00 in Copenhagen in winter). A standard deployment restarts Live,
+  # so pick a quiet time. Azure Pipelines schedules are in UTC.
+  - cron: "0 2 * * 1"
+    displayName: Weekly Umbraco upgrade and deploy
+    branches:
+      include:
+        - main
+    # Run even when the branch hasn't changed: new package versions are not code changes.
+    always: true
+
+variables:
+  # Holds UMBRACO_CLOUD_PROJECT_ID and UMBRACO_CLOUD_API_KEY (secret). See README.md.
+  - group: umbraco-cloud
+  - name: projectPath
+    value: src/MySite/MySite.csproj
+  # The Umbraco Cloud environment to deploy to. `umbraco cloud environments list` shows the aliases.
+  - name: environmentAlias
+    value: live
+  - name: dotnetVersion
+    value: 10.0.x
+  - name: dependabotCliVersion
+    value: v1.99.0
+  - name: dependabotJob
+    value: dependabot/umbraco-updates.yml
+
+stages:
+  # Runs Dependabot and the build without repository write access: restoring and building can
+  # run code from packages (MSBuild targets).
+  - stage: Update
+    jobs:
+      - job: Update
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+            persistCredentials: false
+
+          - bash: |
+              set -euo pipefail
+              # Dependabot names an Azure Repos repository <organization>/<project>/_git/<repository>.
+              org="$(basename "${SYSTEM_COLLECTIONURI%/}")"
+              export DEPENDABOT_REPO="$org/$(System.TeamProject)/_git/$(Build.Repository.Name)"
+              bash scripts/run-dependabot.sh "$(dependabotJob)" "$(Agent.TempDirectory)/dependabot-result.jsonl"
+            displayName: Run Dependabot
+            env:
+              DEPENDABOT_CLI_VERSION: $(dependabotCliVersion)
+              DEPENDABOT_PROVIDER: azure
+
+          - bash: |
+              set -euo pipefail
+              out="$(Agent.TempDirectory)/upgrade"
+              bash scripts/apply-updates.sh "$(Agent.TempDirectory)/dependabot-result.jsonl" "$out"
+              if [[ -z "$(git status --porcelain)" ]]; then
+                echo "Umbraco packages are up to date. Nothing to deploy."
+                echo "##vso[task.setvariable variable=hasUpdates;isOutput=true]false"
+                exit 0
+              fi
+              git add --all
+              git diff --cached --binary > "$out/changes.patch"
+              # The Commit stage checks that the branch hasn't moved since this commit.
+              git rev-parse HEAD > "$out/base-sha.txt"
+              echo "##vso[task.setvariable variable=hasUpdates;isOutput=true]true"
+            name: apply
+            displayName: Apply updates
+
+          - task: UseDotNet@2
+            displayName: Install .NET SDK
+            condition: and(succeeded(), eq(variables['apply.hasUpdates'], 'true'))
+            inputs:
+              packageType: sdk
+              version: $(dotnetVersion)
+
+          - script: dotnet publish "$(projectPath)" --configuration Release --output "$(Build.ArtifactStagingDirectory)/publish"
+            displayName: Publish website
+            condition: and(succeeded(), eq(variables['apply.hasUpdates'], 'true'))
+
+          - task: PublishPipelineArtifact@1
+            displayName: Store published website
+            condition: and(succeeded(), eq(variables['apply.hasUpdates'], 'true'))
+            inputs:
+              targetPath: $(Build.ArtifactStagingDirectory)/publish
+              artifact: site
+
+          - task: PublishPipelineArtifact@1
+            displayName: Store the updates
+            condition: and(succeeded(), eq(variables['apply.hasUpdates'], 'true'))
+            inputs:
+              targetPath: $(Agent.TempDirectory)/upgrade
+              artifact: umbraco-upgrade
+
+  - stage: Deploy
+    dependsOn: Update
+    condition: and(succeeded(), eq(dependencies.Update.outputs['Update.apply.hasUpdates'], 'true'))
+    jobs:
+      # Don't add an approval to this environment: this pipeline is meant to run unattended.
+      - deployment: Deploy
+        pool:
+          vmImage: ubuntu-latest
+        environment: umbraco-cloud-${{ variables.environmentAlias }}
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - download: current
+                  artifact: site
+
+                - task: UseDotNet@2
+                  displayName: Install .NET SDK
+                  inputs:
+                    packageType: sdk
+                    version: $(dotnetVersion)
+
+                - bash: |
+                    set -euo pipefail
+                    dotnet tool install --global Umbraco.Cli
+                    echo "##vso[task.prependpath]$HOME/.dotnet/tools"
+                    "$HOME/.dotnet/tools/umbraco" --version
+                  displayName: Install Umbraco CLI
+
+                # A standard deployment: the environment restarts with the new version.
+                # The command waits, and fails the step when the deployment fails (3) or times out (4).
+                - bash: |
+                    set -euo pipefail
+
+                    artifactId="$(umbraco cloud artifacts create \
+                      --path "$(Pipeline.Workspace)/site" \
+                      --output json \
+                      --no-progress | jq -r '.artifactId // empty')"
+                    if [[ -z "$artifactId" ]]; then
+                      echo "##vso[task.logissue type=error]No artifactId in the artifacts create output."
+                      exit 1
+                    fi
+                    echo "Uploaded artifact $artifactId"
+
+                    umbraco cloud deployments create \
+                      --artifact-id "$artifactId" \
+                      --environment "$(environmentAlias)" \
+                      --output json \
+                      --no-progress | tee deployment.json
+
+                    deploymentId="$(jq -r '.deploymentId // empty' deployment.json)"
+                    if [[ -z "$deploymentId" ]]; then
+                      echo "##vso[task.logissue type=error]No deploymentId in the deployments create output."
+                      exit 1
+                    fi
+                    echo "Deployment $deploymentId: $(jq -r '.deploymentState // "unknown"' deployment.json)"
+                  displayName: Deploy to Umbraco Cloud
+                  env:
+                    # Secret variables are not exposed to scripts unless you map them explicitly.
+                    UMBRACO_CLOUD_API_KEY: $(UMBRACO_CLOUD_API_KEY)
+                    UMBRACO_CLOUD_PROJECT_ID: $(UMBRACO_CLOUD_PROJECT_ID)
+
+  # Commits the updates once they are live, so the branch matches what Live runs.
+  # Runs no code from the repository or packages.
+  - stage: Commit
+    dependsOn: Deploy
+    jobs:
+      - job: Commit
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+            persistCredentials: true
+            fetchDepth: 0
+
+          - download: current
+            artifact: umbraco-upgrade
+
+          - bash: |
+              set -euo pipefail
+              upgrade="$(Pipeline.Workspace)/umbraco-upgrade"
+              branch="${BUILD_SOURCEBRANCH#refs/heads/}"
+              git config user.name "Umbraco auto-upgrade"
+              git config user.email "auto-upgrade@pipelines.invalid"
+              git fetch origin "$branch"
+              git switch --force-create "$branch" "origin/$branch"
+              base_sha="$(cat "$upgrade/base-sha.txt")"
+              if [[ "$(git rev-parse HEAD)" != "$base_sha" ]]; then
+                echo "##vso[task.logissue type=warning]$branch moved during the run. Live runs $base_sha with the updates, not the latest commit."
+              fi
+              # Fails when the new commits changed the same lines; then commit the updates by hand.
+              git apply --index --3way "$upgrade/changes.patch"
+              # [skip ci] stops your regular CI pipeline from deploying the same change again.
+              { cat "$upgrade/commit-message.txt"; printf '\n\n[skip ci]\n'; } > "$(Agent.TempDirectory)/commit-message.txt"
+              git commit --file "$(Agent.TempDirectory)/commit-message.txt"
+              git push origin "HEAD:refs/heads/$branch"
+            displayName: Commit the updates

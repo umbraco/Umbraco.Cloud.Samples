@@ -17,8 +17,6 @@ variables:
     value: src/MySite/MySite.csproj
   - name: dotnetVersion
     value: 10.0.x
-  - name: umbracoCliFeed
-    value: https://www.myget.org/F/umbracoprereleases/api/v3/index.json
 
 stages:
   - stage: Build
@@ -72,7 +70,7 @@ stages:
 
                 - bash: |
                     set -euo pipefail
-                    dotnet tool install --global Umbraco.Cli --prerelease --add-source "$(umbracoCliFeed)"
+                    dotnet tool install --global Umbraco.Cli
                     echo "##vso[task.prependpath]$HOME/.dotnet/tools"
                     "$HOME/.dotnet/tools/umbraco" --version
                   displayName: Install Umbraco CLI

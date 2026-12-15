@@ -20,7 +20,6 @@ permissions:
 env:
   PROJECT_PATH: src/MySite/MySite.csproj
   DOTNET_VERSION: 10.0.x
-  UMBRACO_CLI_FEED: https://www.myget.org/F/umbracoprereleases/api/v3/index.json
 
 defaults:
   run:
@@ -80,7 +79,7 @@ jobs:
 
       - name: Install Umbraco CLI
         run: |
-          dotnet tool install --global Umbraco.Cli --prerelease --add-source "$UMBRACO_CLI_FEED"
+          dotnet tool install --global Umbraco.Cli
           umbraco --version
 
       - name: Upload artifact to Umbraco Cloud
