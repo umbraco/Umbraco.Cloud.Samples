@@ -15,6 +15,7 @@ With Artifact Deployments, your own pipeline builds and publishes the website, u
 | 02 | [Simple deployment](examples/02-github-actions-simple) | GitHub Actions | Build, upload an artifact, deploy it to one environment |
 | 03 | [Rolling updates](examples/03-rolling-updates) | GitHub Actions and Azure Pipelines | Deploy to the deployment slot, check it, then swap or reject |
 | 04 | [Baseline projects](examples/04-baselines) | GitHub Actions and Azure Pipelines | Deploy a baseline and its child projects from one repository: all children in one pipeline, or a pipeline per child |
+| 05 | [Scheduled Umbraco upgrades](examples/05-auto-upgrade) | GitHub Actions and Azure Pipelines | Dependabot finds minor and patch updates of Umbraco packages, then opens a pull request or deploys them to Live |
 
 ## Prerequisites
 
@@ -56,6 +57,11 @@ examples/
   04-baselines/                    Baseline and child projects, one branch per child
     github-actions/
     azure-pipelines/
+  05-auto-upgrade/                 Scheduled Umbraco upgrades: pull request or deploy in place
+    github-actions/
+    azure-pipelines/
+    dependabot/
+    scripts/
 ```
 
 ## Adding an example

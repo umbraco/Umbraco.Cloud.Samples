@@ -1,0 +1,188 @@
+# Scheduled Umbraco upgrade with GitHub Actions: updates in place and deploys to Live.
+# Runs Dependabot for minor and patch updates of Umbraco packages, builds the website with the
+# updates, deploys it to Live with a standard deployment (no Rolling Updates), and then commits
+# the updates to the default branch. Nobody reviews the change, so read README.md first.
+# Copy this file to .github/workflows/ in your repository.
+
+name: Umbraco auto-upgrade (deploy)
+
+on:
+  schedule:
+    # Mondays at 02:00 UTC (03:00 in Copenhagen in winter). A standard deployment restarts Live,
+    # so pick a quiet time. GitHub schedules are in UTC.
+    - cron: "0 2 * * 1"
+  workflow_dispatch:
+
+# Shares the group with your regular deploy workflow (see example 02), so the two never deploy
+# at the same time. A second run waits instead of cancelling the first.
+concurrency:
+  group: deploy-umbraco-cloud
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PROJECT_PATH: src/MySite/MySite.csproj
+  # The Umbraco Cloud environment to deploy to. `umbraco cloud environments list` shows the aliases.
+  ENVIRONMENT_ALIAS: live
+  DOTNET_VERSION: 10.0.x
+  DEPENDABOT_CLI_VERSION: v1.99.0
+  DEPENDABOT_JOB: .github/dependabot/umbraco-updates.yml
+
+defaults:
+  run:
+    shell: bash # -eo pipefail, so a failing command in a pipe fails the step
+
+jobs:
+  # Runs Dependabot and the build with a read-only token: restoring and building can run
+  # code from packages (MSBuild targets), so this job gets no write access.
+  update:
+    runs-on: ubuntu-latest
+    outputs:
+      has-updates: ${{ steps.apply.outputs.has-updates }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Run Dependabot
+        env:
+          DEPENDABOT_PROVIDER: github
+          DEPENDABOT_REPO: ${{ github.repository }}
+          LOCAL_GITHUB_ACCESS_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/run-dependabot.sh "$DEPENDABOT_JOB" "$RUNNER_TEMP/dependabot-result.jsonl"
+
+      - name: Apply updates
+        id: apply
+        run: |
+          bash .github/scripts/apply-updates.sh "$RUNNER_TEMP/dependabot-result.jsonl" "$RUNNER_TEMP/upgrade"
+          if [[ -z "$(git status --porcelain)" ]]; then
+            echo "has-updates=false" >> "$GITHUB_OUTPUT"
+            echo "Umbraco packages are up to date. Nothing to deploy." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "has-updates=true" >> "$GITHUB_OUTPUT"
+          git add --all
+          git diff --cached --binary > "$RUNNER_TEMP/upgrade/changes.patch"
+          # The commit job checks that the default branch hasn't moved since this commit.
+          git rev-parse HEAD > "$RUNNER_TEMP/upgrade/base-sha.txt"
+          {
+            echo "### $(cat "$RUNNER_TEMP/upgrade/title.txt")"
+            cat "$RUNNER_TEMP/upgrade/summary.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/setup-dotnet@v4
+        if: steps.apply.outputs.has-updates == 'true'
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Publish website
+        if: steps.apply.outputs.has-updates == 'true'
+        run: dotnet publish "$PROJECT_PATH" --configuration Release --output "$RUNNER_TEMP/publish"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.apply.outputs.has-updates == 'true'
+        with:
+          name: site
+          path: ${{ runner.temp }}/publish
+          include-hidden-files: true
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: steps.apply.outputs.has-updates == 'true'
+        with:
+          name: umbraco-upgrade
+          path: ${{ runner.temp }}/upgrade
+          if-no-files-found: error
+
+  deploy:
+    needs: update
+    if: needs.update.outputs.has-updates == 'true'
+    runs-on: ubuntu-latest
+    # The env context is not available here, so keep the name in line with ENVIRONMENT_ALIAS.
+    # Don't add required reviewers here: this workflow is meant to run unattended.
+    environment: umbraco-cloud-live
+    env:
+      UMBRACO_CLOUD_API_KEY: ${{ secrets.UMBRACO_CLOUD_API_KEY }}
+      UMBRACO_CLOUD_PROJECT_ID: ${{ vars.UMBRACO_CLOUD_PROJECT_ID }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+          path: publish
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Install Umbraco CLI
+        run: |
+          dotnet tool install --global Umbraco.Cli
+          umbraco --version
+
+      - name: Upload artifact to Umbraco Cloud
+        id: artifact
+        run: |
+          umbraco cloud artifacts create \
+            --path publish \
+            --output json \
+            --no-progress | tee artifact.json
+          id="$(jq -r '.artifactId // empty' artifact.json)"
+          if [[ -z "$id" ]]; then
+            echo "::error::No artifactId in the artifacts create output."
+            exit 1
+          fi
+          echo "artifact_id=$id" >> "$GITHUB_OUTPUT"
+
+      # A standard deployment: the environment restarts with the new version.
+      # The command waits, and fails the step when the deployment fails (3) or times out (4).
+      - name: Deploy to ${{ env.ENVIRONMENT_ALIAS }}
+        env:
+          ARTIFACT_ID: ${{ steps.artifact.outputs.artifact_id }}
+        run: |
+          umbraco cloud deployments create \
+            --artifact-id "$ARTIFACT_ID" \
+            --environment "$ENVIRONMENT_ALIAS" \
+            --output json \
+            --no-progress | tee deployment.json
+          id="$(jq -r '.deploymentId // empty' deployment.json)"
+          if [[ -z "$id" ]]; then
+            echo "::error::No deploymentId in the deployments create output."
+            exit 1
+          fi
+          echo "Deployment $id: $(jq -r '.deploymentState // "unknown"' deployment.json)" >> "$GITHUB_STEP_SUMMARY"
+
+  # Commits the updates once they are live, so the default branch matches what Live runs.
+  # Runs no code from the repository or packages.
+  commit:
+    needs: deploy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: umbraco-upgrade
+          path: ${{ runner.temp }}/upgrade
+
+      - name: Commit to ${{ github.event.repository.default_branch }}
+        env:
+          BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin "$BASE_BRANCH"
+          git switch --force-create "$BASE_BRANCH" "origin/$BASE_BRANCH"
+          base_sha="$(cat "$RUNNER_TEMP/upgrade/base-sha.txt")"
+          if [[ "$(git rev-parse HEAD)" != "$base_sha" ]]; then
+            echo "::warning::$BASE_BRANCH moved during the run. Live runs $base_sha with the updates, not the latest commit."
+          fi
+          # Fails when the new commits changed the same lines; then commit the updates by hand.
+          git apply --index --3way "$RUNNER_TEMP/upgrade/changes.patch"
+          git commit --file "$RUNNER_TEMP/upgrade/commit-message.txt"
+          # Pushes made with GITHUB_TOKEN don't start other workflows, so your regular deploy
+          # workflow doesn't deploy the same change again.
+          git push origin "$BASE_BRANCH"

@@ -1,0 +1,63 @@
+# Dependabot CLI job: minor and patch updates of Umbraco packages, as one group.
+# Both CI systems and both pipelines run this same job with scripts/run-dependabot.sh.
+#
+# The format is the Dependabot CLI job description: https://github.com/dependabot/cli#job-description-file
+# It is close to dependabot.yml, but not the same. Values that start with $ come from the environment.
+
+job:
+  command: update
+  package-manager: nuget
+
+  # Only these packages are updated. Everything else in the project is left alone.
+  # The patterns cover packages published by Umbraco HQ. Community packages, such as
+  # Umbraco.Community.*, are not included. Remove the products you don't use, or add your own.
+  allowed-updates:
+    - dependency-name: "Umbraco.Cms*"
+      update-type: all
+    - dependency-name: "Umbraco.Cloud.*"
+      update-type: all
+    - dependency-name: "Umbraco.Deploy*"
+      update-type: all
+    - dependency-name: "Umbraco.Forms*"
+      update-type: all
+    - dependency-name: "Umbraco.Commerce*"
+      update-type: all
+    - dependency-name: "Umbraco.Workflow*"
+      update-type: all
+    - dependency-name: "Umbraco.UIBuilder*"
+      update-type: all
+    - dependency-name: "Umbraco.StorageProviders*"
+      update-type: all
+
+  # Never a major version. Major upgrades of Umbraco need a planned upgrade, not a scheduled one.
+  ignore-conditions:
+    - dependency-name: "*"
+      update-types:
+        - version-update:semver-major
+
+  # One change for all Umbraco packages, so packages that are released together
+  # (for example Umbraco.Cms and Umbraco.Forms) are always updated together.
+  dependency-groups:
+    - name: umbraco
+      rules:
+        patterns:
+          - "Umbraco.*"
+
+  # Optional: wait a few days after a release before Dependabot proposes it.
+  # cooldown:
+  #   default-days: 3
+
+  source:
+    # Set by scripts/run-dependabot.sh. The files are read from the local checkout (--local),
+    # so Dependabot does not clone the repository.
+    provider: $DEPENDABOT_PROVIDER
+    repo: $DEPENDABOT_REPO
+    # The folder with your .sln, .csproj or Directory.Packages.props, from the repository root.
+    directory: /src/MySite
+
+# Public packages from nuget.org need no credentials. For a private feed, add a nuget_feed
+# credential, for example:
+#   - type: nuget_feed
+#     url: https://pkgs.dev.azure.com/<org>/_packaging/<feed>/nuget/v3/index.json
+#     token: $PRIVATE_FEED_TOKEN
+credentials: []

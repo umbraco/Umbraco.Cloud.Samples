@@ -1,0 +1,149 @@
+# Scheduled Umbraco upgrade with Azure Pipelines: opens a pull request.
+# Runs Dependabot for minor and patch updates of Umbraco packages, checks that the website
+# still builds, and opens (or updates) one pull request in Azure Repos. You review and complete
+# it yourself. See README.md for the permissions the build service needs.
+
+trigger: none
+pr: none
+
+schedules:
+  # Mondays at 05:00 UTC. Azure Pipelines schedules are in UTC.
+  - cron: "0 5 * * 1"
+    displayName: Weekly Umbraco upgrade
+    branches:
+      include:
+        - main
+    # Run even when the branch hasn't changed: new package versions are not code changes.
+    always: true
+
+variables:
+  - name: projectPath
+    value: src/MySite/MySite.csproj
+  - name: dotnetVersion
+    value: 10.0.x
+  - name: dependabotCliVersion
+    value: v1.99.0
+  - name: dependabotJob
+    value: dependabot/umbraco-updates.yml
+  # The pull request always comes from this branch, so a new run updates the open pull request.
+  - name: upgradeBranch
+    value: auto-upgrade/umbraco
+
+stages:
+  # Runs Dependabot and the build without repository write access: restoring and building can
+  # run code from packages (MSBuild targets).
+  - stage: Update
+    jobs:
+      - job: Update
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+            persistCredentials: false
+
+          - bash: |
+              set -euo pipefail
+              # Dependabot names an Azure Repos repository <organization>/<project>/_git/<repository>.
+              org="$(basename "${SYSTEM_COLLECTIONURI%/}")"
+              export DEPENDABOT_REPO="$org/$(System.TeamProject)/_git/$(Build.Repository.Name)"
+              bash scripts/run-dependabot.sh "$(dependabotJob)" "$(Agent.TempDirectory)/dependabot-result.jsonl"
+            displayName: Run Dependabot
+            env:
+              DEPENDABOT_CLI_VERSION: $(dependabotCliVersion)
+              DEPENDABOT_PROVIDER: azure
+
+          - bash: |
+              set -euo pipefail
+              out="$(Agent.TempDirectory)/upgrade"
+              bash scripts/apply-updates.sh "$(Agent.TempDirectory)/dependabot-result.jsonl" "$out"
+              if [[ -z "$(git status --porcelain)" ]]; then
+                echo "Umbraco packages are up to date. No pull request needed."
+                echo "##vso[task.setvariable variable=hasUpdates;isOutput=true]false"
+                exit 0
+              fi
+              git add --all
+              git diff --cached --binary > "$out/changes.patch"
+              echo "##vso[task.setvariable variable=hasUpdates;isOutput=true]true"
+            name: apply
+            displayName: Apply updates
+
+          - task: UseDotNet@2
+            displayName: Install .NET SDK
+            condition: and(succeeded(), eq(variables['apply.hasUpdates'], 'true'))
+            inputs:
+              packageType: sdk
+              version: $(dotnetVersion)
+
+          - script: dotnet build "$(projectPath)" --configuration Release
+            displayName: Build with the updates
+            condition: and(succeeded(), eq(variables['apply.hasUpdates'], 'true'))
+
+          - task: PublishPipelineArtifact@1
+            displayName: Store the updates
+            condition: and(succeeded(), eq(variables['apply.hasUpdates'], 'true'))
+            inputs:
+              targetPath: $(Agent.TempDirectory)/upgrade
+              artifact: umbraco-upgrade
+
+  # Commits the patch and opens the pull request. Runs no code from the repository or packages.
+  - stage: PullRequest
+    dependsOn: Update
+    condition: and(succeeded(), eq(dependencies.Update.outputs['Update.apply.hasUpdates'], 'true'))
+    jobs:
+      - job: PullRequest
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+            persistCredentials: true
+
+          - download: current
+            artifact: umbraco-upgrade
+
+          - bash: |
+              set -euo pipefail
+              upgrade="$(Pipeline.Workspace)/umbraco-upgrade"
+              git config user.name "Umbraco auto-upgrade"
+              git config user.email "auto-upgrade@pipelines.invalid"
+              git switch --create "$(upgradeBranch)"
+              git apply --index "$upgrade/changes.patch"
+              git commit --file "$upgrade/commit-message.txt"
+              # The branch is rebuilt from the default branch on every run.
+              git push --force origin "HEAD:refs/heads/$(upgradeBranch)"
+            displayName: Commit to $(upgradeBranch)
+
+          - bash: |
+              set -euo pipefail
+              upgrade="$(Pipeline.Workspace)/umbraco-upgrade"
+              az devops configure --defaults organization="$(System.CollectionUri)" project="$(System.TeamProject)"
+
+              title="$(cat "$upgrade/title.txt")"
+              # Azure Repos limits pull request descriptions to 4,000 characters.
+              description="$(head -c 3900 "$upgrade/body.md")"
+              target="$(Build.SourceBranch)"
+
+              id="$(az repos pr list \
+                --repository "$(Build.Repository.Name)" \
+                --source-branch "$(upgradeBranch)" \
+                --target-branch "$target" \
+                --status active \
+                --query '[0].pullRequestId' \
+                --output tsv)"
+
+              if [[ -n "$id" ]]; then
+                az repos pr update --id "$id" --title "$title" --description "$description" --output none
+                echo "Updated pull request $id"
+              else
+                az repos pr create \
+                  --repository "$(Build.Repository.Name)" \
+                  --source-branch "$(upgradeBranch)" \
+                  --target-branch "$target" \
+                  --title "$title" \
+                  --description "$description" \
+                  --query 'pullRequestId' \
+                  --output tsv
+              fi
+            displayName: Open or update the pull request
+            env:
+              # The az devops extension signs in with the job access token.
+              AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)

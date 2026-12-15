@@ -1,0 +1,126 @@
+# Scheduled Umbraco upgrade with GitHub Actions: opens a pull request.
+# Runs Dependabot for minor and patch updates of Umbraco packages, checks that the website
+# still builds, and opens (or updates) one pull request. You review and merge it yourself.
+# Copy this file to .github/workflows/ in your repository. See README.md.
+
+name: Umbraco auto-upgrade (pull request)
+
+on:
+  schedule:
+    # Mondays at 05:00 UTC. GitHub schedules are in UTC.
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: umbraco-auto-upgrade
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PROJECT_PATH: src/MySite/MySite.csproj
+  DOTNET_VERSION: 10.0.x
+  DEPENDABOT_CLI_VERSION: v1.99.0
+  DEPENDABOT_JOB: .github/dependabot/umbraco-updates.yml
+  # The pull request always comes from this branch, so a new run updates the open pull request.
+  UPGRADE_BRANCH: auto-upgrade/umbraco
+
+defaults:
+  run:
+    shell: bash # -eo pipefail, so a failing command in a pipe fails the step
+
+jobs:
+  # Runs Dependabot and the build with a read-only token: restoring and building can run
+  # code from packages (MSBuild targets), so this job gets no write access.
+  update:
+    runs-on: ubuntu-latest
+    outputs:
+      has-updates: ${{ steps.apply.outputs.has-updates }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Run Dependabot
+        env:
+          DEPENDABOT_PROVIDER: github
+          DEPENDABOT_REPO: ${{ github.repository }}
+          LOCAL_GITHUB_ACCESS_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/run-dependabot.sh "$DEPENDABOT_JOB" "$RUNNER_TEMP/dependabot-result.jsonl"
+
+      - name: Apply updates
+        id: apply
+        run: |
+          bash .github/scripts/apply-updates.sh "$RUNNER_TEMP/dependabot-result.jsonl" "$RUNNER_TEMP/upgrade"
+          if [[ -z "$(git status --porcelain)" ]]; then
+            echo "has-updates=false" >> "$GITHUB_OUTPUT"
+            echo "Umbraco packages are up to date. No pull request needed." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "has-updates=true" >> "$GITHUB_OUTPUT"
+          git add --all
+          git diff --cached --binary > "$RUNNER_TEMP/upgrade/changes.patch"
+          {
+            echo "### $(cat "$RUNNER_TEMP/upgrade/title.txt")"
+            cat "$RUNNER_TEMP/upgrade/summary.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/setup-dotnet@v4
+        if: steps.apply.outputs.has-updates == 'true'
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      # Pull requests created with GITHUB_TOKEN don't start other workflows, so the build runs here.
+      - name: Build with the updates
+        if: steps.apply.outputs.has-updates == 'true'
+        run: dotnet build "$PROJECT_PATH" --configuration Release
+
+      - uses: actions/upload-artifact@v4
+        if: steps.apply.outputs.has-updates == 'true'
+        with:
+          name: umbraco-upgrade
+          path: ${{ runner.temp }}/upgrade
+          if-no-files-found: error
+
+  # Commits the patch and opens the pull request. Runs no code from the repository or packages.
+  pull-request:
+    needs: update
+    if: needs.update.outputs.has-updates == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: umbraco-upgrade
+          path: ${{ runner.temp }}/upgrade
+
+      - name: Commit to ${{ env.UPGRADE_BRANCH }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch --create "$UPGRADE_BRANCH"
+          git apply --index "$RUNNER_TEMP/upgrade/changes.patch"
+          git commit --file "$RUNNER_TEMP/upgrade/commit-message.txt"
+          # The branch is rebuilt from the default branch on every run.
+          git push --force origin "$UPGRADE_BRANCH"
+
+      - name: Open or update the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          title="$(cat "$RUNNER_TEMP/upgrade/title.txt")"
+          body="$RUNNER_TEMP/upgrade/body.md"
+          number="$(gh pr list --head "$UPGRADE_BRANCH" --base "$BASE_BRANCH" --state open --json number --jq '.[0].number // empty')"
+          if [[ -n "$number" ]]; then
+            gh pr edit "$number" --title "$title" --body-file "$body"
+            echo "Updated pull request #$number" >> "$GITHUB_STEP_SUMMARY"
+          else
+            url="$(gh pr create --head "$UPGRADE_BRANCH" --base "$BASE_BRANCH" --title "$title" --body-file "$body")"
+            echo "Opened $url" >> "$GITHUB_STEP_SUMMARY"
+          fi
