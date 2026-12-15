@@ -1,0 +1,16 @@
+# Scenario 2: a pipeline per child.
+# This pipeline deploys the child `customer-a` when its branch changes. Copy it for every child,
+# for example deploy-customer-b.yml, and change the branch and the child name.
+# Keep all pipeline files and templates/deploy-child.yml on the baseline branch.
+
+trigger:
+  branches:
+    include:
+      - child/customer-a
+
+pr: none
+
+jobs:
+  - template: templates/deploy-child.yml
+    parameters:
+      child: customer-a
